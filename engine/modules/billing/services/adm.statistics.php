@@ -667,7 +667,8 @@ HTML;
     public function usersPage(array $get): string
     {
         if (isset($_POST['search_btn'])) {
-            $name = $this->Dashboard->LQuery->sanitize($_POST['search_user'] ?? '');
+            $searchUser = (string) ($_POST['search_user'] ?? '');
+            $name = $this->Dashboard->LQuery->sanitize($searchUser);
             $adminPath = $this->Dashboard->dle['admin_path'] ?? 'admin.php';
             header('Location: /' . $adminPath . '?mod=billing&c=statistics&m=users&p=user/' . rawurlencode($name));
             exit;
