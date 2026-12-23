@@ -53,7 +53,7 @@ function BillingJS( hash )
 
 			ShowLoading('');
 
-			$.post("index.php?controller=ajax&mod=billing", { plugin: plugin, params: params, hash: this.hash }, function(result)
+			$.post(((typeof dle_root === 'string' && dle_root) ? dle_root : '/') + "index.php?controller=ajax&mod=billing", { plugin: plugin, params: params, hash: this.hash }, function(result)
 			{
 				HideLoading('');
 

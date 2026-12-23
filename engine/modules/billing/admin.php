@@ -44,6 +44,11 @@ try
         dle_login_hash: $dle_login_hash,
         selected_language: $selected_language
     );
+
+    if( ( $_GET['c'] ?? '' ) !== 'ajax' )
+    {
+        Billing\Dashboard::finishAdmin();
+    }
 }
 catch (\Exception $e)
 {

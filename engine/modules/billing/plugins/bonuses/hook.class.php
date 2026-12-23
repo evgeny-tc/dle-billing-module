@@ -78,7 +78,7 @@ return new class extends Hooks
 		}
 		# Последующие платежи
 		#
-		else if( $countPay['count'] > 1 and floatval($plus >= $this->configPlugin['s_sum']) )
+		else if( $countPay['count'] > 1 and $plus >= floatval($this->configPlugin['s_sum']) )
 		{
 			$bonus_sum = floatval($this->configPlugin['s_bonus_sum']) ?: ( $plus / 100 * floatval($this->configPlugin['s_bonus_percent']));
 

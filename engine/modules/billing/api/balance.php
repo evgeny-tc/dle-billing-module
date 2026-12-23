@@ -11,6 +11,23 @@ namespace Billing\Api;
 
 use \Billing\BalanceException;
 
+if( ! defined('BILLING_MODULE') )
+{
+    define('BILLING_MODULE', true);
+}
+
+if( ! defined('MODULE_PATH') )
+{
+    define('MODULE_PATH', ENGINE_DIR . '/modules/billing');
+}
+
+if( ! defined('MODULE_DATA') )
+{
+    define('MODULE_DATA', ENGINE_DIR . '/data/billing');
+}
+
+require_once __DIR__ . '/../helpers/autoloader.php';
+
 /**
  * API Баланс пользователя
  * @api
@@ -494,6 +511,10 @@ Class Balance
                 $this->hook_data = array_merge($this->hook_data , $hook_new_data);
             }
 
+            # Копия: вложенный Comment() внутри хука перезаписывает hook_data
+            #
+            $event = $this->hook_data;
+
             foreach( self::hookRegistry() as $plugin )
             {
                 if( in_array('init', get_class_methods($plugin['hook']), true) )
@@ -502,18 +523,58 @@ Class Balance
                 }
 
                 $plugin['hook']->pay(
-                    $this->hook_data['userLogin'] ?? '',
-                    $this->hook_data['plus'] ?? null,
-                    $this->hook_data['minus'] ?? null,
-                    $this->hook_data['balance'] ?? 0,
-                    $this->hook_data['comment'] ?? '',
-                    $this->hook_data['plugin_name'] ?? '',
-                    $this->hook_data['plugin_id'] ?? 0
+                    $event['userLogin'] ?? '',
+                    $event['plus'] ?? null,
+                    $event['minus'] ?? null,
+                    $event['balance'] ?? 0,
+                    $event['comment'] ?? '',
+                    $event['plugin_name'] ?? '',
+                    $event['plugin_id'] ?? 0
                 );
             }
+
+            $this->hook_data = $event;
         }
 
         return $this;
+    }
+
+    /**
+     * Сообщить плагинам об оплате, которая не меняет баланс
+     * (квитанция с обработчиком, оплаченная через платёжную систему).
+     *
+     * @param string $userLogin
+     * @param float $plus
+     * @param float $minus
+     * @param string $plugin
+     * @param int $pluginId
+     * @param string $comment
+     * @return self
+     * @throws BalanceException
+     */
+    public function notifyHooks(
+        string $userLogin,
+        float $plus,
+        float $minus,
+        string $plugin,
+        int $pluginId = 0,
+        string $comment = ''
+    ) : self
+    {
+        $getUser = $this->getUser(0, $userLogin);
+
+        $this->hook_data = [
+            'userId' => $getUser['user_id'],
+            'userLogin' => $getUser['name'],
+            'plus' => $plus,
+            'minus' => $minus,
+            'balance' => $getUser[self::getBalanceField()],
+            'comment' => $comment,
+            'plugin_id' => $pluginId,
+            'plugin_name' => $plugin,
+        ];
+
+        return $this->sendEvent();
     }
 
     /**

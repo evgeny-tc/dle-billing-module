@@ -126,13 +126,15 @@ var BillingStatistics = (function () {
     return { render: render };
 })();
 
-$('[data-rel=calendardate]').datetimepicker({
-    format:'Y-m-d',
-    closeOnDateSelect:true,
-    yearStart: new Date().getFullYear() - 100,
-    yearEnd: new Date().getFullYear() + 30,
-    dayOfWeekStart: 1,
-    timepicker:false,
-    scrollInput:false,
-    scrollMonth:false
-});
+if (window.jQuery && jQuery.fn && jQuery.fn.datetimepicker) {
+    jQuery('[data-rel=calendardate]').datetimepicker({
+        format:'Y-m-d',
+        closeOnDateSelect:true,
+        yearStart: new Date().getFullYear() - 100,
+        yearEnd: new Date().getFullYear() + 30,
+        dayOfWeekStart: 1,
+        timepicker:false,
+        scrollInput:false,
+        scrollMonth:false
+    });
+}

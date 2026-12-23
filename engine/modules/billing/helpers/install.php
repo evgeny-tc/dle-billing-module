@@ -26,7 +26,7 @@ $blank = [
 	'start' => "log/main/page/1",
     'start_admin' => "main/main",
 	'format' => "float",
-	'version' => "1.0.3",
+	'version' => "1.0.4",
 	'urls' => "refund-cashback"
 ];
 
@@ -182,7 +182,16 @@ if( isset( $_POST['install'] ) or isset($_GET['install']) )
 
 # Соглашение
 #
-echoheader( $_Lang['title'] . " " . $blank['version'], ['?mod=billing' => $_Lang['desc'], $_Lang['install']] );
+$billingScreen = \Billing\Dashboard::adminScreen(true);
+
+if( $billingScreen )
+{
+	echoheader( $_Lang['title'] . " " . $blank['version'], ['?mod=billing' => $_Lang['desc'], $_Lang['install']], $billingScreen );
+}
+else
+{
+	echoheader( $_Lang['title'] . " " . $blank['version'], ['?mod=billing' => $_Lang['desc'], $_Lang['install']] );
+}
 
 switch ($_GET['step'])
 {
@@ -281,4 +290,11 @@ HTML;
 }
 
 
-echofooter();
+if( $billingScreen )
+{
+	\Billing\Dashboard::finishAdmin();
+}
+else
+{
+	echofooter();
+}

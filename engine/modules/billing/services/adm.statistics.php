@@ -29,13 +29,12 @@ class Statistics
             $end = $this->parseDate($_POST['date_edit_end'] ?? '', strtotime(date('Y-m-t 23:59:59')), true);
             $tab = preg_replace('/[^a-z]/', '', $_GET['m'] ?? '');
 
-            header(
-                'Location: ?mod=billing&c=statistics'
+            $this->Dashboard->redirectAdmin(
+                '?mod=billing&c=statistics'
                 . ($tab ? '&m=' . $tab : '')
                 . '&period=custom&from=' . urlencode(date('Y-m-d', $start))
                 . '&to=' . urlencode(date('Y-m-d', $end))
             );
-            exit;
         }
 
         $preset = preg_replace('/[^a-z]/', '', $_GET['period'] ?? 'month') ?: 'month';
@@ -168,13 +167,13 @@ HTML;
 
         $from = date('Y-m-d', $this->data()->getStart());
         $to = date('Y-m-d', $this->data()->getEnd());
-        $calendar = '<table width="100%"><tr>';
-        $calendar .= '<td>' . $this->Dashboard->MakeCalendar('date_edit_start', $from, 'form-control') . '</td>';
-        $calendar .= '<td> — </td>';
-        $calendar .= '<td>' . $this->Dashboard->MakeCalendar('date_edit_end', $to, 'form-control') . '</td>';
+        $calendar = '<div class="billing-stat-range">';
+        $calendar .= $this->Dashboard->MakeCalendar('date_edit_start', $from);
+        $calendar .= '<span class="billing-stat-range__sep">—</span>';
+        $calendar .= $this->Dashboard->MakeCalendar('date_edit_end', $to);
+        $calendar .= '</div>';
         $calendar .= '<input type="hidden" name="user_hash" value="' . htmlspecialchars($this->Dashboard->hash) . '">';
-        $calendar .= '<td><button class="btn bg-teal btn-sm" name="sort" type="submit" title="' . htmlspecialchars($this->Dashboard->lang['statistics_show']) . '"><i class="fa fa-filter"></i></button></td>';
-        $calendar .= '</tr></table>';
+        $calendar .= '<button class="btn bg-teal billing-stat-range__submit" name="sort" type="submit"><i class="fa fa-filter"></i> ' . htmlspecialchars($this->Dashboard->lang['statistics_show']) . '</button>';
 
         $periodHint = sprintf(
             $this->Dashboard->lang['statistics_period_hint'],
@@ -213,7 +212,17 @@ HTML;
         $html = '';
 
         foreach ($menu as $tag => $name) {
-            $active = $tag === $this->currentTab ? ' class="active"' : '';
+            $classes = [];
+
+            if ($tag === $this->currentTab) {
+                $classes[] = 'active';
+            }
+
+            if ($tag === 'clean') {
+                $classes[] = 'billing-stat-menu__reset';
+            }
+
+            $active = $classes ? ' class="' . implode(' ', $classes) . '"' : '';
             $html .= '<li' . $active . '><a href="' . $this->tabUrl($tag) . '">' . $name . '</a></li>';
         }
 
@@ -670,8 +679,7 @@ HTML;
             $searchUser = (string) ($_POST['search_user'] ?? '');
             $name = $this->Dashboard->LQuery->sanitize($searchUser);
             $adminPath = $this->Dashboard->dle['admin_path'] ?? 'admin.php';
-            header('Location: /' . $adminPath . '?mod=billing&c=statistics&m=users&p=user/' . rawurlencode($name));
-            exit;
+            $this->Dashboard->redirectAdmin('/' . $adminPath . '?mod=billing&c=statistics&m=users&p=user/' . rawurlencode($name));
         }
 
         $user = $this->getUserInfo($get);
@@ -864,27 +872,25 @@ HTML;
 
         return <<<HTML
             <div class="panel panel-default billing-stat-user-head">
-                <div class="panel-body">
-                    <div class="row">
-                        <div class="col-md-1">
-                            <img src="{$this->Dashboard->Foto($user['foto'])}" class="billing-stat-user-avatar" alt="">
+                <div class="panel-body billing-stat-user-head__body">
+                    <div class="billing-stat-user-head__profile">
+                        <img src="{$this->Dashboard->Foto($user['foto'])}" class="billing-stat-user-avatar" alt="">
+                        <div class="billing-stat-user-head__info">
+                            <div class="billing-stat-user-head__name">{$this->Dashboard->ThemeInfoUser($user['name'])}</div>
+                            <div class="text-muted">{$this->renderUserGroup($user)}</div>
                         </div>
-                        <div class="col-md-3">
-                            {$this->Dashboard->ThemeInfoUser($user['name'])}<br>
-                            <span class="text-muted">{$this->renderUserGroup($user)}</span>
-                        </div>
-                        <div class="col-md-2">
-                            <div class="billing-stat-kpi__value">{$this->formatMoney($user[$this->Dashboard->LQuery->balanceField] ?? 0)}</div>
-                            <div class="text-muted text-size-small">{$this->Dashboard->lang['statistics_users_balance']}</div>
-                        </div>
-                        <div class="col-md-2">
-                            <div class="billing-stat-kpi__value">{$this->formatMoney($refundWait)}</div>
-                            <div class="text-muted text-size-small">{$this->Dashboard->lang['statistics_users_refund']}</div>
-                        </div>
-                        <div class="col-md-4 text-right">
-                            <a href="/index.php?do=pm&doaction=newpm&username={$user['name']}" target="_blank" class="btn btn-default btn-sm tip" title="{$this->Dashboard->lang['statistics_users_9']}"><i class="fa fa-comments"></i></a>
-                            <a href="/index.php?do=feedback&user={$user['user_id']}" target="_blank" class="btn btn-default btn-sm tip" title="{$this->Dashboard->lang['statistics_users_10']}"><i class="fa fa-envelope"></i></a>
-                        </div>
+                    </div>
+                    <div class="billing-stat-user-head__kpi">
+                        <div class="billing-stat-user-head__kpi-value">{$this->formatMoney($user[$this->Dashboard->LQuery->balanceField] ?? 0)}</div>
+                        <div class="text-muted text-size-small">{$this->Dashboard->lang['statistics_users_balance']}</div>
+                    </div>
+                    <div class="billing-stat-user-head__kpi">
+                        <div class="billing-stat-user-head__kpi-value">{$this->formatMoney($refundWait)}</div>
+                        <div class="text-muted text-size-small">{$this->Dashboard->lang['statistics_users_refund']}</div>
+                    </div>
+                    <div class="billing-stat-user-head__actions">
+                        <a href="/index.php?do=pm&doaction=newpm&username={$user['name']}" target="_blank" class="btn btn-default tip" title="{$this->Dashboard->lang['statistics_users_9']}"><i class="fa fa-comments"></i></a>
+                        <a href="/index.php?do=feedback&user={$user['user_id']}" target="_blank" class="btn btn-default tip" title="{$this->Dashboard->lang['statistics_users_10']}"><i class="fa fa-envelope"></i></a>
                     </div>
                 </div>
             </div>

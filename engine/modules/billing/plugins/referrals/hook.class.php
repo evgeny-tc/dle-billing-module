@@ -29,12 +29,12 @@ return new class extends Hooks
             return;
         }
 
-        if( floatval($plugin) <= 0 and floatval($minus) <= 0 )
+        if( $plugin === '' || $plugin === null )
         {
             return;
         }
 
-        $_List = file_exists(MODULE_DATA . '/plugin.referrals.list.dat') ? file(MODULE_DATA . '/plugin.referrals.list.dat') : false;
+        $_List = defined('MODULE_DATA') && file_exists(MODULE_DATA . '/plugin.referrals.list.dat') ? file(MODULE_DATA . '/plugin.referrals.list.dat') : false;
 
         $arList = is_string($_List[0] ?? null) ? @unserialize($_List[0], ['allowed_classes' => false]) : [];
 

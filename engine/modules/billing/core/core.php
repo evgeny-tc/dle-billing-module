@@ -267,6 +267,30 @@ trait Core
                     throw new BalanceException($this->lang['register_pay_handler_error']);
                 }
 
+                # Оплата с баланса уже записала списание и вызвала хуки в user.pay
+                #
+                if( ($Invoice['invoice_paysys'] ?? '') !== 'balance' && empty($Invoice['invoice_user_anonymous']) )
+                {
+                    $infoPay = self::decodeInfo($Invoice['invoice_payer_info']);
+                    $logData = $Handler->desc(is_array($infoPay) ? $infoPay : []);
+
+                    try
+                    {
+                        \Billing\Api\Balance::Init()->notifyHooks(
+                            userLogin: $Invoice['invoice_user_name'],
+                            plus: 0,
+                            minus: (float) $Invoice['invoice_get'],
+                            plugin: $pluginHandler,
+                            pluginId: (int) ($logData[1] ?? 0),
+                            comment: (string) ($logData[0] ?? '')
+                        );
+                    }
+                    catch( \Throwable $e )
+                    {
+                        # Обработчик уже завершил оплату, квитанцию повторно не открываем
+                    }
+                }
+
                 return true;
             }
 
@@ -283,6 +307,7 @@ trait Core
                 userLogin: $Invoice['invoice_user_name'],
                 plus: $Invoice['invoice_get'],
                 comment: $mailComment,
+                plugin_name: 'pay',
                 pm: (bool)$this->config['mail_payok_pm'],
                 email: (bool)$this->config['mail_payok_email']
             )->To(

@@ -2,8 +2,8 @@
 	<input type="hidden" name="billingHash" value="{hash}" />
 
 	<!-- Оформление из шаблона -->
-	<link href="/templates/Default/css/engine.css" rel="stylesheet" type="text/css">
-	<link href="/templates/Default/css/styles.css" rel="stylesheet" type="text/css">
+	<link href="/templates/{module.skin}/css/engine.css" rel="stylesheet" type="text/css">
+	<link href="/templates/{module.skin}/css/styles.css" rel="stylesheet" type="text/css">
 
 	<div class="billing-pay-grid">
 		<div>

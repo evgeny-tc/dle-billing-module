@@ -162,7 +162,15 @@ function BillingJSAdmin()
 
 		this.users.clean(undefined);
 
-		$('#edit_name').tokenfield('setTokens', this.users);
+		var $edit = $('#edit_name');
+		if( $edit.length && $.fn.tokenfield && ($edit.data('tokenfield') || $edit.parent().hasClass('tokenfield')) )
+		{
+			$edit.tokenfield('setTokens', this.users);
+		}
+		else if( $edit.length )
+		{
+			$edit.val( this.users.filter(Boolean).join(',') );
+		}
 
 		//$('#edit_name').val( this.users.join(', ') );
 	};
@@ -172,13 +180,15 @@ function BillingJSAdmin()
 	 */
 	this.urlAdd = function()
 	{
-		this.url_items ++;
+		var current = parseInt($("#url-count").val(), 10);
+		this.url_items = (isFinite(current) ? current : 0) + 1;
+		$("#url-count").val(this.url_items);
 
 		let field = `<div id="url-item-${this.url_items}" class="url-item">
 			<span onClick="BillingJS.urlRemove(${this.url_items})"><i class="fa fa-trash"></i></span>
-			<input name="save_url[${this.url_items}][start]" class="form-control" style="width: 90%; text-align: center"  type="text" placeholder="start..." value="">
+			<input name="save_url[${this.url_items}][start]" class="form-control" type="text" placeholder="start..." value="">
 			<i class="fa fa-refresh"></i>
-			<input name="save_url[${this.url_items}][end]" class="form-control" style="width: 90%; text-align: center"  type="text" placeholder="end..." value="">
+			<input name="save_url[${this.url_items}][end]" class="form-control" type="text" placeholder="end..." value="">
 		</div>`;
 
 		$(".url-list").append(field);
@@ -223,6 +233,8 @@ Array.prototype.clean = function(deleteValue)
 
 $(function()
 {
+	if( ! $.fn.tokenfield ) return;
+
 	$('input[data-tokenfield="users"]').each(function() {
 		var $this = $(this);
 		$this.tokenfield({

@@ -360,22 +360,22 @@ Class Main
 
 			$_NumURL ++;
 
-			$_ListURL .= '<div class="url-item" id="url-item-' . $_NumURL . '" class="url-item" >
+			$_ListURL .= '<div class="url-item" id="url-item-' . $_NumURL . '">
 				            <span onClick="BillingJS.urlRemove(' . $_NumURL . ')"><i class="fa fa-trash"></i></span>
-					        <input name="save_url[' . $_NumURL . '][start]" class="form-control" style="width: 90%; text-align: center" type="text" placeholder="start..." value="' . $url[0] . '">
+					        <input name="save_url[' . $_NumURL . '][start]" class="form-control" type="text" placeholder="start..." value="' . htmlspecialchars(html_entity_decode($url[0], ENT_QUOTES | ENT_HTML5, 'UTF-8'), ENT_QUOTES, 'UTF-8') . '">
 				            <i class="fa fa-refresh"></i>
-					        <input name="save_url[' . $_NumURL . '][end]" class="form-control" style="width: 90%; text-align: center" type="text" placeholder="end..." value="' . $url[1] . '">
+					        <input name="save_url[' . $_NumURL . '][end]" class="form-control" type="text" placeholder="end..." value="' . htmlspecialchars(html_entity_decode($url[1], ENT_QUOTES | ENT_HTML5, 'UTF-8'), ENT_QUOTES, 'UTF-8') . '">
 			            </div>';
 		}
 
 		$ChangeURL = '<div class="url-list">
-						<div class="url-item" style="line-height: 80px">
-							<buttom class="btn bg-teal btn-raised position-center legitRipple" onClick="BillingJS.urlAdd()">' . $this->Dashboard->lang['plus_add'] . '</buttom>
+						<div class="url-item url-item--add">
+							<button type="button" class="btn bg-teal btn-raised position-center legitRipple" onClick="BillingJS.urlAdd()">' . $this->Dashboard->lang['plus_add'] . '</button>
 						</div>
 						' . $_ListURL . '
 					  </div>
 					  <input id="url-count" type="hidden" value="' . $_NumURL . '">
-					  <div style="clear: both; padding: 0 10px 10px; position: relative; margin-top: -40px">' . $this->Dashboard->lang['url_help'] . '</div>';
+					  <div class="url-help">' . $this->Dashboard->lang['url_help'] . '</div>';
 
 		$tabs[] = [
             'id' => 'url',
@@ -495,7 +495,7 @@ Class Main
             $Content .= $this->Dashboard->ThemeParserTable();
             $Content .= $this->Dashboard->ThemePadded(
                 $this->Dashboard->MakeButton("clear", $this->Dashboard->lang['history_search_btn_null'], 'bg-danger') .
-                '<a class="btn btn-sm btn-raised legitRipple bg-slate-600" style="float: right" href="?mod=billing&m=exportlog"> ' .
+                '<a class="btn btn-sm btn-raised legitRipple bg-slate-600" style="float: right" href="?mod=billing&m=exportlog" download> ' .
                 htmlspecialchars($this->Dashboard->lang['export_btn']) . '</a>'
             );
         }

@@ -56,7 +56,7 @@ Class Dashboard
     /**
      * Current version
      */
-    public string $version = '1.0.3';
+    public string $version = '1.0.4';
 
 	/**
 	 * DLE config
@@ -554,6 +554,12 @@ Class Dashboard
         );
 
 		echo $return . $this->ThemeEchoFoother();
+
+		if( self::workspaceReady() )
+		{
+			self::finishAdmin();
+		}
+
 		die();
 	}
 
@@ -835,22 +841,114 @@ HTML;
 	}
 
 	/**
+	 * DLE 22 registers admin screens through the third echoheader() argument.
+	 */
+	public static function workspaceReady() : bool
+	{
+		return function_exists('echoheader')
+			&& function_exists('echofooter')
+			&& (new \ReflectionFunction('echoheader'))->getNumberOfParameters() >= 3;
+	}
+
+	/**
+	 * Billing routes accepted by the DLE 22 workspace router.
+	 * @return array|false
+	 */
+	public static function adminScreen( bool $install = false ) : array|false
+	{
+		if( ! self::workspaceReady() )
+		{
+			return false;
+		}
+
+		$params = [
+			'c', 'm', 'p', 'login', 'period', 'from', 'to', 'user_hash',
+			'coinspay', 'coinspay_action', 'coinspay_hash', 'coinspay_row', 'term'
+		];
+
+		if( $install )
+		{
+			$params[] = 'step';
+			$params[] = 'install';
+		}
+
+		return [
+			'get' => [''],
+			'post' => [''],
+			'params' => $params
+		];
+	}
+
+	/**
+	 * Close a DLE 22 billing screen. Workspace POST must answer success, GET answers content.
+	 */
+	public static function finishAdmin() : void
+	{
+		global $admin_content, $admin_view, $admin_level;
+
+		if( ! self::workspaceReady() || empty($admin_view) )
+		{
+			return;
+		}
+
+		if( ! empty($admin_content) && (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') )
+		{
+			if( ob_get_level() !== (int) $admin_level + 1 )
+			{
+				admin_reply('error', ['reason' => 'screen'], 500);
+			}
+
+			admin_reply('success', ['billing' => ob_get_clean()]);
+		}
+
+		echofooter();
+	}
+
+	/**
+	 * Redirect that the DLE 22 workspace can open.
+	 */
+	public static function redirectAdmin( string $url ) : void
+	{
+		global $admin_content, $config;
+
+		if( self::workspaceReady() && ! empty($admin_content) )
+		{
+			$target = $url;
+
+			if( str_starts_with($target, '?') )
+			{
+				$target = $config['admin_path'] . $target;
+			}
+			elseif( str_starts_with($target, '/') )
+			{
+				$target = ltrim($target, '/');
+			}
+
+			$normalized = admin_url($target);
+			admin_reply('redirect', ['url' => $normalized ?: $target]);
+		}
+
+		header('Location: ' . $url);
+		exit;
+	}
+
+	/**
 	 * Header
 	 * @param string $section_name
 	 * @return void
 	 */
 	public function ThemeEchoHeader( string $section_name = '' ) : void
 	{
-        ob_start();
+		$screen = self::adminScreen();
+
+		if( ! $screen )
+		{
+			ob_start();
+		}
 
 		$JSmenu = '';
 
-		$Topmenu = ['?mod=billing&c=main' => $this->lang['desc']];
-
-		if( $section_name )
-		{
-			$Topmenu[] = $section_name;
-		}
+		$Topmenu = $this->adminCrumbs( $section_name );
 
 		foreach( ['coupons', 'transactions', 'statistics', 'invoice', 'users'] as $name )
 		{
@@ -883,24 +981,171 @@ HTML;
             $JSmenu .= "$('.navigation-main > li').filter(':not(:nth-child(2),:first-child,:last-child)').hide();";
         }
 
-		echoheader( "<div style=\"line-height: 1.2384616;\">
+		$headerTitle = "<div style=\"line-height: 1.2384616;\">
 						<span class=\"text-semibold\">{$this->lang['title']}</span> <br />
 						<span style=\"font-size: 11px\">{$this->lang['desc']} {$this->config['version']}</span>
-					</div>", $Topmenu );
+					</div>";
 
-		echo "<link href=\"public/billing/styles.css\" media=\"screen\" rel=\"stylesheet\" type=\"text/css\" />";
+		$billingCss = @filemtime( ROOT_DIR . '/public/billing/styles.css' ) ?: time();
+		$billingJs = @filemtime( ROOT_DIR . '/public/billing/core.js' ) ?: time();
+		$admin22Js = @filemtime( ROOT_DIR . '/public/billing/admin22.js' ) ?: time();
+		$cacheId = $this->dle['cache_id'] ?? '1';
 
-		echo '
-		      <script src="public/billing/highcharts.js"></script>
-		      <script src="public/billing/accessibility.js"></script>
-		      <script src="public/billing/jquery.slidereveal.min.js"></script>
-			  <script src="public/billing/core.js"></script>
-			  <script src="public/billing/statistics.js"></script>
-			  <script type="text/javascript">
+		$styles = [
+			'public/billing/fontawesome/styles.min.css',
+			'public/billing/styles.css?v=' . $billingCss
+		];
+		$scripts = [
+			'public/js/jquery.js?v=' . $cacheId,
+			'public/billing/admin22.js?v=' . $admin22Js,
+			'public/billing/highcharts.js?v=' . $cacheId,
+			'public/billing/accessibility.js?v=' . $cacheId,
+			'public/billing/jquery.slidereveal.min.js?v=' . $cacheId,
+			'public/billing/core.js?v=' . $billingJs,
+			'public/billing/statistics.js?v=' . $cacheId
+		];
+
+		if( $screen )
+		{
+			global $css_array, $js_array;
+
+			foreach( $styles as $style )
+			{
+				$css_array[] = $style;
+			}
+
+			foreach( $scripts as $script )
+			{
+				$js_array[] = $script;
+			}
+
+			$breadcrumb = echoheader( $headerTitle, $Topmenu, $screen );
+		}
+		else
+		{
+			$breadcrumb = echoheader( $headerTitle, $Topmenu );
+		}
+
+		foreach( $styles as $style )
+		{
+			echo "<link href=\"{$style}\" media=\"screen\" rel=\"stylesheet\" type=\"text/css\" />";
+		}
+
+		foreach( $scripts as $script )
+		{
+			echo '<script src="' . $script . '"></script>';
+		}
+
+		echo '<script type="text/javascript">
 			  setTimeout(() => {
+                  if (!window.jQuery) return;
                   jQuery(document).ready(function(){'.$JSmenu.'});
                 }, 200);
 			  </script>';
+
+		if( $breadcrumb )
+		{
+			echo '<div class="billing-crumbs">' . $breadcrumb . '</div>';
+		}
+	}
+
+	/**
+	 * Хлебные крошки админки
+	 * @param string $section_name
+	 * @return array
+	 */
+	private function adminCrumbs( string $section_name = '' ) : array
+	{
+		$root = $this->lang['desc'] ?: 'DLE-Billing';
+		$crumbs = ['?mod=billing' => $root];
+
+		if( $section_name === '' )
+		{
+			$section_name = $this->fallbackSectionTitle();
+		}
+
+		$section_name = trim( strip_tags( $section_name ) );
+
+		if( $this->controller === 'statistics' )
+		{
+			$tab = preg_replace( '/[^a-z]/', '', (string) ( $_GET['m'] ?? '' ) );
+			$tabs = [
+				'conversion' => trim( strip_tags( $this->lang['statistics_conversion_title'] ) ),
+				'billings' => trim( strip_tags( $this->lang['statistics_2_title'] ) ),
+				'plugins' => trim( strip_tags( $this->lang['statistics_3_title'] ) ),
+				'users' => trim( strip_tags( $this->lang['statistics_4_title'] ) ),
+				'clean' => trim( strip_tags( $this->lang['statistics_5_title'] ) ),
+			];
+
+			if( $tab !== '' && isset( $tabs[$tab] ) )
+			{
+				$user = '';
+
+				if( $tab === 'users' && preg_match( '~(?:^|/)user/([^/]+)~', rawurldecode( (string) ( $_GET['p'] ?? '' ) ), $match ) )
+				{
+					$user = trim( $match[1] );
+				}
+
+				$crumbs['?mod=billing&c=statistics'] = $this->lang['menu_5'];
+
+				if( $user !== '' )
+				{
+					$crumbs['?mod=billing&c=statistics&m=users'] = $tabs['users'];
+					$crumbs[] = $user;
+				}
+				else
+				{
+					$crumbs[] = $tabs[$tab];
+				}
+
+				return $crumbs;
+			}
+		}
+
+		if( $this->controller === 'users' )
+		{
+			$login = trim( (string) ( $_GET['login'] ?? '' ) );
+
+			if( $login !== '' )
+			{
+				$crumbs['?mod=billing&c=users'] = $section_name ?: $this->lang['menu_3'];
+				$crumbs[] = $login;
+
+				return $crumbs;
+			}
+		}
+
+		if( $section_name !== '' && $section_name !== $root )
+		{
+			$crumbs[] = $section_name;
+		}
+
+		return $crumbs;
+	}
+
+	/**
+	 * Название раздела, если страница не передала его явно
+	 * @return string
+	 */
+	private function fallbackSectionTitle() : string
+	{
+		$mode = preg_replace( '/[^a-zA-Z0-9]/', '', (string) ( $_GET['m'] ?? '' ) );
+
+		return match( $this->controller )
+		{
+			'main' => match( true )
+			{
+				$this->action === 'settingsPage' || $mode === 'settings' => $this->lang['menu_1'],
+				$this->action === 'logPage' || $mode === 'log' => $this->lang['main_log'],
+				default => '',
+			},
+			'transactions' => $this->lang['menu_2'],
+			'users' => $this->lang['menu_3'],
+			'invoice' => $this->lang['menu_4'],
+			'statistics' => $this->lang['menu_5'],
+			'coupons' => $this->lang['coupons']['menu']['name'],
+			default => (string) ( $this->Plugins()[$this->controller]['title'] ?? '' ),
+		};
 	}
 
 	/**
@@ -910,6 +1155,11 @@ HTML;
 	public function ThemeEchoFoother() : string
 	{
 		global $is_loged_in, $skin_footer, $skin_not_logged_footer;
+
+		if( self::workspaceReady() )
+		{
+			return '';
+		}
 
 		$skin_footer = preg_replace('~<div class=\"footer text-muted text-size-small\">\s+(.*?)\s+<\/div>~s', "<div class=\"footer text-muted text-size-small\">&copy 2026 <a href=\"https://dle-billing.ru/\" target=\"_blank\">dle-billing.ru</a></div>", $skin_footer);
 

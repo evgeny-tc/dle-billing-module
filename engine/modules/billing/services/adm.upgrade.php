@@ -20,13 +20,15 @@ Class Upgrade
      */
     public function mainPage() : void
 	{
-		$List = opendir( MODULE_PATH . '/upgrades/' );
+		$List = array_diff( scandir( MODULE_PATH . '/upgrades/' ), array(".", "..", "index.php", ".htaccess") );
 
-		while ( $name = readdir($List) )
+		# Обновления применяются по очереди, от младшей версии к старшей
+		#
+		usort( $List, fn( $a, $b ) => version_compare( basename($a, '.php'), basename($b, '.php') ) );
+
+		foreach( $List as $name )
 		{
-			if ( in_array($name, array(".", "..", "/", "index.php", ".htaccess")) ) continue;
-
-			if( substr($name, 0, (iconv_strlen($name)-4)) > $this->Dashboard->config['version'] )
+			if( version_compare( basename($name, '.php'), $this->Dashboard->config['version'], '>' ) )
 			{
                 include MODULE_PATH . '/upgrades/' . $name;
 
