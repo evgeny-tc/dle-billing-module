@@ -178,9 +178,14 @@ final class NanoTest extends TestCase
         $unconfirmed = $this->nano([self::receive(self::SEND_A, $raw, 5000, 'false')]);
         $this->assertNull($unconfirmed->findPayment(['address' => self::ADDRESS], $raw, 1000));
 
-        // a node that does not know the time (0) still matches; the hash check keeps it once only
+        // a received block the node has no time for (0) is older than its records, never a new payment
+        // (node.somenano.com answered local_timestamp "0" for pre-2019 receives, recorded 2026-12-24);
+        // a receivable transfer of the same amount still counts
         $noTime = $this->nano([self::receive(self::SEND_A, $raw, 0)]);
-        $this->assertSame(self::SEND_A, $noTime->findPayment(['address' => self::ADDRESS], $raw, 1000));
+        $this->assertNull($noTime->findPayment(['address' => self::ADDRESS], $raw, 1000));
+
+        $pending = $this->nano([self::receive(self::SEND_A, $raw, 0)], [self::SEND_B => ['amount' => $raw, 'source' => self::ADDRESS]]);
+        $this->assertSame(self::SEND_B, $pending->findPayment(['address' => self::ADDRESS], $raw, 1000));
     }
 
     public function testHandlerFindsTheWaitingInvoiceAndPassesTheHash(): void

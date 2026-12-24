@@ -227,6 +227,12 @@ if (!class_exists(__NAMESPACE__ . '\Nano', false)) {
                     continue;
                 }
 
+                // local_timestamp 0: the node has no time for the block because it is older than its own
+                // records (node.somenano.com answers 0 for receives before 2019), so it cannot pay a new invoice.
+                if ((int) ($block['local_timestamp'] ?? 0) <= 0) {
+                    continue;
+                }
+
                 $out[] = [
                     'hash' => strtoupper((string) ($block['link'] ?? '')),
                     'amount' => (string) ($block['amount'] ?? ''),
