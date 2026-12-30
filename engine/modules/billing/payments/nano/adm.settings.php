@@ -6,10 +6,11 @@
  * модуль знает только адрес и сам находит платёж в сети через публичный узел.
  *
  * У перевода Nano нет комментария, поэтому каждая квитанция получает свою точную сумму: цена,
- * округлённая вверх до 0.001 XNO, плюс (номер квитанции % 1000) миллионных XNO. Сумма
- * запоминается в квитанции при первом показе и больше не меняется. Платёж засчитывается, когда на
- * адрес пришёл перевод ровно на эту сумму; хеш send-блока записывается в квитанцию, и один перевод
- * не может оплатить две квитанции.
+ * округлённая вверх до 0.001 XNO, плюс (номер квитанции % 1000) миллионных XNO, а если такая сумма
+ * уже есть у другой неоплаченной квитанции — следующая свободная. Сумма запоминается в квитанции при
+ * первом показе и больше не меняется. Платёж засчитывается, когда на адрес пришёл перевод ровно на
+ * эту сумму, отправленный после создания квитанции; хеш send-блока (64 символа) записывается в
+ * квитанцию, и один перевод не может оплатить две квитанции.
  *
  * Проверка: кнопка «Проверить оплату» на странице квитанции и, по желанию, cron на адрес
  * обработчика платежей (…&payment=nano), который за один вызов засчитывает одну найденную оплату.
@@ -28,7 +29,7 @@ if (!class_exists(__NAMESPACE__ . '\Nano', false)) {
         public $DevTools = null;
 
         /** Публичный узел без ключа, если в настройках узел не указан. */
-        public const DEFAULT_NODE = 'https://node.somenano.com/proxy';
+        public const DEFAULT_NODE = 'https://rainstorm.city/api';
 
         public const EXPLORER = 'https://nanexplorer.com/nano/';
 
@@ -39,11 +40,25 @@ if (!class_exists(__NAMESPACE__ . '\Nano', false)) {
 
         private const PENDING = 'nano-expect:';
 
-        /** Сколько блоков истории и неполученных переводов смотреть за раз. */
+        /** Сколько блоков истории и неполученных переводов читать за один запрос. */
         private const SCAN = 100;
+
+        /** Не больше стольких страниц истории и неполученных переводов за одну проверку. */
+        private const MAX_PAGES = 50;
+
+        /** Сколько ждущих квитанций читать из базы за один запрос. */
+        private const INVOICE_PAGE = 200;
+
+        /** Допуск на расхождение часов сайта и узла, секунд. */
+        private const SLACK = 60;
+
+        private const HASH = '/^[0-9A-F]{64}$/';
 
         /** Найденная оплата для обработчика: [invoice_id, send_hash]. */
         private ?array $found = null;
+
+        /** @var array<string, array{time: int, destination: string, confirmed: bool}|null> */
+        private array $sendBlocks = [];
 
         /** Для тестов: function(array $request): ?array вместо HTTP-запроса к узлу. */
         public $rpc = null;
@@ -88,34 +103,48 @@ if (!class_exists(__NAMESPACE__ . '\Nano', false)) {
                 return '<div class="billing-alert">Оплата в Nano не настроена: в настройках нет адреса кошелька.</div>';
             }
 
-            $micro = self::pendingMicro((string) ($invoice['invoice_payer_requisites'] ?? ''));
+            $requisites = (string) ($invoice['invoice_payer_requisites'] ?? '');
+            $created = (int) ($invoice['invoice_date_creat'] ?? 0);
+            $unpaid = empty($invoice['invoice_date_pay']);
 
-            if ($micro === null) {
-                $micro = self::microAmount((string) ($invoice['invoice_pay'] ?? '0'), $id);
-                $this->rememberAmount($id, $micro);
+            // Квитанцию уже захватил найденный перевод, но зачисление сорвалось и квитанция снова
+            // открыта с хешем перевода в реквизитах: зачисляем тот же перевод ещё раз.
+            if ($unpaid && self::isHash($requisites)) {
+                if ($this->DevTools && $this->verifiedHash($config_payment, $requisites, $created, $id)) {
+                    $done = $this->register($invoice, $id, $requisites);
+
+                    if ($done !== null) {
+                        return $done;
+                    }
+                }
+
+                return '<div class="billing-nano">
+                    <p>Перевод для квитанции #' . $id . ' уже найден, зачисление не завершилось.</p>
+                    <p><a href="' . self::EXPLORER . 'blocks/' . $requisites . '" target="_blank" rel="noopener">Перевод в сети</a></p>
+                    ' . $this->checkButton() . '
+                </div>';
             }
 
-            if ($this->DevTools && empty($invoice['invoice_date_pay'])) {
-                $hash = $this->findPayment($config_payment, self::raw($micro), (int) ($invoice['invoice_date_creat'] ?? 0));
+            $micro = self::pendingMicro($requisites);
+
+            if ($micro === null) {
+                $micro = $this->allocateAmount((string) ($invoice['invoice_pay'] ?? '0'), $id);
+            }
+
+            if ($this->DevTools && $unpaid) {
+                $hash = $this->findPayment($config_payment, self::raw($micro), $created, $id);
 
                 if ($hash !== null) {
-                    $invoice['invoice_id'] = $invoice['invoice_id'] ?? $id;
-                    $invoice['invoice_paysys'] = 'nano';
+                    $done = $this->register($invoice, $id, $hash);
 
-                    try {
-                        if ($this->DevTools->invoiceRegisterPay($invoice, $hash)) {
-                            return '<div class="billing-alert">Оплата получена, квитанция #' . $id . ' оплачена. '
-                                . '<a href="' . self::EXPLORER . 'blocks/' . $hash . '" target="_blank" rel="noopener">Перевод в сети</a></div>';
-                        }
-                    } catch (\Throwable $e) {
-                        return '<div class="billing-alert">' . htmlspecialchars($e->getMessage(), ENT_QUOTES, 'UTF-8') . '</div>';
+                    if ($done !== null) {
+                        return $done;
                     }
                 }
             }
 
             $xno = self::xno($micro);
             $uri = 'nano:' . $address . '?amount=' . self::raw($micro);
-            $formHash = $this->DevTools ? htmlspecialchars((string) $this->DevTools->hash, ENT_QUOTES, 'UTF-8') : '';
 
             return '<div class="billing-nano">
                 <p>Переведите <b>ровно ' . $xno . ' XNO</b> на адрес:</p>
@@ -123,16 +152,15 @@ if (!class_exists(__NAMESPACE__ . '\Nano', false)) {
                 <p>Сумма уникальна для квитанции #' . $id . ': по ней платёж и находится, комментарий не нужен.</p>
                 <p><a href="' . $uri . '" class="btn">Открыть в кошельке</a>
                    <a href="' . self::EXPLORER . 'accounts/' . $address . '" target="_blank" rel="noopener">Адрес в обозревателе</a></p>
-                <form action="" method="post">
-                    <input type="hidden" name="billingHash" value="' . $formHash . '">
-                    <input type="hidden" name="billingPayment" value="nano">
-                    <input type="submit" name="submit" class="btn" value="Проверить оплату">
-                </form>
+                ' . $this->checkButton() . '
             </div>';
         }
 
         /**
          * Обработчик (cron): находит одну оплаченную квитанцию Nano и отдаёт её номер.
+         *
+         * Просматривает все ждущие квитанции страницами по INVOICE_PAGE (по номеру), а не только
+         * первые; за один вызов засчитывается не больше одной оплаты.
          */
         public function check_id(array $data): int
         {
@@ -140,29 +168,46 @@ if (!class_exists(__NAMESPACE__ . '\Nano', false)) {
 
             $config = static::paymentConfig();
             $hours = max(1, (int) ($config['hours'] ?? 24));
-            $waiting = $this->waitingInvoices(time() - $hours * 3600);
+            $since = time() - $hours * 3600;
+            $entries = null;
+            $after = 0;
 
-            if (!$waiting) {
-                return 0;
-            }
+            do {
+                $rows = $this->waitingInvoices($since, $after);
 
-            $entries = $this->entries($config);
+                foreach ($rows as $row) {
+                    $id = (int) $row['invoice_id'];
+                    $requisites = (string) $row['invoice_payer_requisites'];
+                    $created = (int) $row['invoice_date_creat'];
+                    $after = max($after, $id);
 
-            foreach ($waiting as $row) {
-                $micro = self::pendingMicro((string) $row['invoice_payer_requisites']);
+                    // захвачена переводом, но зачисление сорвалось: тот же перевод, если он настоящий
+                    if (self::isHash($requisites)) {
+                        if ($this->verifiedHash($config, $requisites, $created, $id)) {
+                            $this->found = [$id, $requisites];
 
-                if ($micro === null) {
-                    continue;
+                            return $id;
+                        }
+
+                        continue;
+                    }
+
+                    $micro = self::pendingMicro($requisites);
+
+                    if ($micro === null) {
+                        continue;
+                    }
+
+                    $entries ??= $this->entries($config, $since);
+                    $hash = $this->match($config, $entries, self::raw($micro), $created, $id);
+
+                    if ($hash !== null) {
+                        $this->found = [$id, $hash];
+
+                        return $id;
+                    }
                 }
-
-                $hash = $this->match($entries, self::raw($micro), (int) $row['invoice_date_creat']);
-
-                if ($hash !== null) {
-                    $this->found = [(int) $row['invoice_id'], $hash];
-
-                    return (int) $row['invoice_id'];
-                }
-            }
+            } while (count($rows) >= self::INVOICE_PAGE);
 
             return 0;
         }
@@ -187,21 +232,23 @@ if (!class_exists(__NAMESPACE__ . '\Nano', false)) {
         }
 
         /**
-         * Хеш send-блока перевода ровно на $raw, пришедшего после $since и ещё не оплатившего
-         * другую квитанцию, или null.
+         * Хеш send-блока перевода ровно на $raw, отправленного не раньше $since и ещё не
+         * оплатившего другую квитанцию, или null.
          */
-        public function findPayment(array $config, string $raw, int $since): ?string
+        public function findPayment(array $config, string $raw, int $since, int $invoiceId = 0): ?string
         {
-            return $this->match($this->entries($config), $raw, $since);
+            return $this->match($config, $this->entries($config, $since), $raw, $since, $invoiceId);
         }
 
         /**
          * Переводы на адрес: полученные (история, raw-режим: link = хеш send-блока) и ещё не
-         * полученные кошельком (receivable, ключ = хеш send-блока).
+         * полученные кошельком (receivable, ключ = хеш send-блока). Обе выборки читаются
+         * постранично: история — от новых блоков к старым, пока блоки не станут старше $since,
+         * неполученные — со смещением, пока страница полная. Не больше MAX_PAGES страниц каждой.
          *
          * @return array<int, array{hash: string, amount: string, time: int}>
          */
-        public function entries(array $config): array
+        public function entries(array $config, int $since = 0): array
         {
             $address = trim((string) ($config['address'] ?? ''));
 
@@ -210,78 +257,113 @@ if (!class_exists(__NAMESPACE__ . '\Nano', false)) {
             }
 
             $out = [];
+            $head = null;
 
-            $history = $this->call($config, [
-                'action' => 'account_history',
-                'account' => $address,
-                'count' => (string) self::SCAN,
-                'raw' => 'true',
-            ]);
-
-            foreach ((array) ($history['history'] ?? []) as $block) {
-                if (!is_array($block) || ($block['subtype'] ?? $block['type'] ?? '') !== 'receive') {
-                    continue;
-                }
-
-                if (($block['confirmed'] ?? 'true') !== 'true') {
-                    continue;
-                }
-
-                // local_timestamp 0: the node has no time for the block because it is older than its own
-                // records (node.somenano.com answers 0 for receives before 2019), so it cannot pay a new invoice.
-                if ((int) ($block['local_timestamp'] ?? 0) <= 0) {
-                    continue;
-                }
-
-                $out[] = [
-                    'hash' => strtoupper((string) ($block['link'] ?? '')),
-                    'amount' => (string) ($block['amount'] ?? ''),
-                    'time' => (int) ($block['local_timestamp'] ?? 0),
+            for ($page = 0; $page < self::MAX_PAGES; $page++) {
+                $request = [
+                    'action' => 'account_history',
+                    'account' => $address,
+                    'count' => (string) self::SCAN,
+                    'raw' => 'true',
                 ];
+
+                if ($head !== null) {
+                    $request['head'] = $head;
+                }
+
+                $history = $this->call($config, $request);
+                $blocks = is_array($history['history'] ?? null) ? $history['history'] : [];
+                $older = false;
+
+                foreach ($blocks as $block) {
+                    if (!is_array($block)) {
+                        continue;
+                    }
+
+                    // local_timestamp 0: the node has no time for the block because it is older than its
+                    // own records, so it and everything after it in the history is older than any invoice.
+                    $time = (int) ($block['local_timestamp'] ?? 0);
+
+                    if ($time <= 0 || ($since > 0 && $time < $since - self::SLACK)) {
+                        $older = true;
+
+                        break;
+                    }
+
+                    if (($block['subtype'] ?? $block['type'] ?? '') !== 'receive' || ($block['confirmed'] ?? 'true') !== 'true') {
+                        continue;
+                    }
+
+                    $out[] = [
+                        'hash' => strtoupper((string) ($block['link'] ?? '')),
+                        'amount' => (string) ($block['amount'] ?? ''),
+                        'time' => $time,
+                    ];
+                }
+
+                $head = strtoupper((string) ($history['previous'] ?? ''));
+
+                if ($older || !$blocks || !preg_match(self::HASH, $head)) {
+                    break;
+                }
             }
 
-            $receivable = $this->call($config, [
-                'action' => 'receivable',
-                'account' => $address,
-                'count' => (string) self::SCAN,
-                'source' => 'true',
-                'include_only_confirmed' => 'true',
-            ]);
+            for ($page = 0; $page < self::MAX_PAGES; $page++) {
+                $receivable = $this->call($config, [
+                    'action' => 'receivable',
+                    'account' => $address,
+                    'count' => (string) self::SCAN,
+                    'offset' => (string) ($page * self::SCAN),
+                    'source' => 'true',
+                    'include_only_confirmed' => 'true',
+                ]);
 
-            // Без переводов узел отвечает "blocks": "" (строкой).
-            $blocks = $receivable['blocks'] ?? [];
+                // Без переводов узел отвечает "blocks": "" (строкой).
+                $blocks = $receivable['blocks'] ?? [];
 
-            foreach (is_array($blocks) ? $blocks : [] as $hash => $info) {
-                $out[] = [
-                    'hash' => strtoupper((string) $hash),
-                    'amount' => (string) (is_array($info) ? ($info['amount'] ?? '') : $info),
-                    'time' => 0,
-                ];
+                if (!is_array($blocks) || !$blocks) {
+                    break;
+                }
+
+                foreach ($blocks as $hash => $info) {
+                    $out[] = [
+                        'hash' => strtoupper((string) $hash),
+                        'amount' => (string) (is_array($info) ? ($info['amount'] ?? '') : $info),
+                        'time' => 0,
+                    ];
+                }
+
+                if (count($blocks) < self::SCAN) {
+                    break;
+                }
             }
 
             return $out;
         }
 
         /**
-         * Первый перевод ровно на $raw: время блока (если узел его знает) не раньше создания
-         * квитанции, хеш не записан в другой оплаченной квитанции.
+         * Первый перевод ровно на $raw, который отправлен не раньше создания квитанции (по времени
+         * send-блока на узле; перевод без известного времени не засчитывается) и хеш которого не
+         * записан в другой квитанции.
          */
-        public function match(array $entries, string $raw, int $since): ?string
+        public function match(array $config, array $entries, string $raw, int $since, int $invoiceId = 0): ?string
         {
             foreach ($entries as $entry) {
-                if (ltrim($entry['amount'], '0') !== $raw) {
+                if (ltrim($entry['amount'], '0') !== $raw || !preg_match(self::HASH, $entry['hash'])) {
                     continue;
                 }
 
-                if (!preg_match('/^[0-9A-F]{64}$/', $entry['hash'])) {
+                if ($entry['time'] > 0 && $since > 0 && $entry['time'] < $since - self::SLACK) {
                     continue;
                 }
 
-                if ($entry['time'] > 0 && $since > 0 && $entry['time'] < $since - 60) {
+                if ($this->hashUsed($entry['hash'], $invoiceId)) {
                     continue;
                 }
 
-                if ($this->hashUsed($entry['hash'])) {
+                $sent = (int) ($this->sendBlock($config, $entry['hash'])['time'] ?? 0);
+
+                if ($sent <= 0 || ($since > 0 && $sent < $since - self::SLACK)) {
                     continue;
                 }
 
@@ -289,6 +371,140 @@ if (!class_exists(__NAMESPACE__ . '\Nano', false)) {
             }
 
             return null;
+        }
+
+        /**
+         * Хеш из реквизитов квитанции — подтверждённый send-блок на адрес сайта, отправленный не
+         * раньше создания квитанции и не записанный в другой квитанции.
+         */
+        public function verifiedHash(array $config, string $hash, int $since, int $invoiceId): bool
+        {
+            $address = self::normalAddress(trim((string) ($config['address'] ?? '')));
+            $block = $this->sendBlock($config, $hash);
+
+            return $block !== null
+                && $block['confirmed']
+                && $block['destination'] === $address
+                && $block['time'] > 0
+                && ($since <= 0 || $block['time'] >= $since - self::SLACK)
+                && !$this->hashUsed($hash, $invoiceId);
+        }
+
+        /**
+         * Send-блок по хешу (blocks_info): время на узле, получатель, подтверждён ли.
+         *
+         * @return array{time: int, destination: string, confirmed: bool}|null
+         */
+        public function sendBlock(array $config, string $hash): ?array
+        {
+            $hash = strtoupper($hash);
+
+            if (!preg_match(self::HASH, $hash)) {
+                return null;
+            }
+
+            if (!array_key_exists($hash, $this->sendBlocks)) {
+                $answer = $this->call($config, ['action' => 'blocks_info', 'hashes' => [$hash], 'json_block' => 'true']);
+                $info = $answer['blocks'][$hash] ?? null;
+                $block = null;
+
+                if (is_array($info)) {
+                    $contents = is_array($info['contents'] ?? null) ? $info['contents'] : [];
+                    $send = ($info['subtype'] ?? $contents['type'] ?? '') === 'send';
+
+                    if ($send) {
+                        $block = [
+                            'time' => (int) ($info['local_timestamp'] ?? 0),
+                            'destination' => self::normalAddress((string) ($contents['link_as_account'] ?? $contents['destination'] ?? '')),
+                            'confirmed' => ($info['confirmed'] ?? '') === 'true',
+                        ];
+                    }
+                }
+
+                $this->sendBlocks[$hash] = $block;
+            }
+
+            return $this->sendBlocks[$hash];
+        }
+
+        /**
+         * Сумма для квитанции, которой нет ни у одной другой неоплаченной квитанции Nano.
+         * Записывается в квитанцию; при одновременном выборе одной суммы её сохраняет квитанция
+         * с меньшим номером, другая берёт следующую свободную.
+         */
+        protected function allocateAmount(string $price, int $id): int
+        {
+            $base = self::microAmount($price, $id);
+            $micro = $base;
+
+            for ($try = 0; $try < 3; $try++) {
+                $micro = self::freeAmount($base, $this->takenAmounts($id));
+                $this->rememberAmount($id, $micro);
+
+                $holder = $this->takenAmounts($id)[$micro] ?? null;
+
+                if ($holder === null || $holder > $id) {
+                    break;
+                }
+            }
+
+            return $micro;
+        }
+
+        /**
+         * Первая свободная сумма начиная с $base: следующие миллионные в той же тысячной, затем
+         * следующие тысячные XNO.
+         *
+         * @param array<int, int> $taken сумма в миллионных => номер квитанции
+         */
+        public static function freeAmount(int $base, array $taken): int
+        {
+            for ($step = 0; $step < 100000; $step++) {
+                if (!isset($taken[$base + $step])) {
+                    return $base + $step;
+                }
+            }
+
+            return $base;
+        }
+
+        public static function isHash(string $value): bool
+        {
+            return (bool) preg_match(self::HASH, $value);
+        }
+
+        private static function normalAddress(string $address): string
+        {
+            return str_starts_with($address, 'xrb_') ? 'nano_' . substr($address, 4) : $address;
+        }
+
+        /** Зачисляет квитанцию переводом $hash; null — не зачислена (показать форму). */
+        private function register(array $invoice, int $id, string $hash): ?string
+        {
+            $invoice['invoice_id'] = $invoice['invoice_id'] ?? $id;
+            $invoice['invoice_paysys'] = 'nano';
+
+            try {
+                if ($this->DevTools->invoiceRegisterPay($invoice, $hash)) {
+                    return '<div class="billing-alert">Оплата получена, квитанция #' . $id . ' оплачена. '
+                        . '<a href="' . self::EXPLORER . 'blocks/' . $hash . '" target="_blank" rel="noopener">Перевод в сети</a></div>';
+                }
+            } catch (\Throwable $e) {
+                return '<div class="billing-alert">' . htmlspecialchars($e->getMessage(), ENT_QUOTES, 'UTF-8') . '</div>';
+            }
+
+            return null;
+        }
+
+        private function checkButton(): string
+        {
+            $formHash = $this->DevTools ? htmlspecialchars((string) $this->DevTools->hash, ENT_QUOTES, 'UTF-8') : '';
+
+            return '<form action="" method="post">
+                    <input type="hidden" name="billingHash" value="' . $formHash . '">
+                    <input type="hidden" name="billingPayment" value="nano">
+                    <input type="submit" name="submit" class="btn" value="Проверить оплату">
+                </form>';
         }
 
         /**
@@ -441,8 +657,11 @@ if (!class_exists(__NAMESPACE__ . '\Nano', false)) {
             return substr($out, 0, $outlen);
         }
 
-        /** Квитанции, ждущие оплаты в Nano, созданные после $since. */
-        protected function waitingInvoices(int $since): array
+        /**
+         * Ждущие оплаты в Nano квитанции, созданные после $since, с номером больше $afterId:
+         * с суммой (nano-expect:) или с хешем перевода, зачисление которого сорвалось.
+         */
+        protected function waitingInvoices(int $since, int $afterId = 0): array
         {
             global $db;
 
@@ -455,18 +674,19 @@ if (!class_exists(__NAMESPACE__ . '\Nano', false)) {
                    FROM " . USERPREFIX . "_billing_invoice
                   WHERE invoice_date_pay = 0
                     AND invoice_paysys = 'nano'
-                    AND invoice_payer_requisites LIKE '" . self::PENDING . "%'
+                    AND (invoice_payer_requisites LIKE '" . self::PENDING . "%' OR CHAR_LENGTH(invoice_payer_requisites) = 64)
                     AND invoice_date_creat >= " . intval($since) . "
+                    AND invoice_id > " . intval($afterId) . "
                ORDER BY invoice_id ASC
-                  LIMIT 200",
+                  LIMIT " . self::INVOICE_PAGE,
                 true
             );
 
             return is_array($rows) ? $rows : [];
         }
 
-        /** Записан ли хеш перевода в какой-нибудь квитанции. */
-        protected function hashUsed(string $hash): bool
+        /** Записан ли хеш перевода в какой-нибудь квитанции, кроме $exceptId. */
+        protected function hashUsed(string $hash, int $exceptId = 0): bool
         {
             global $db;
 
@@ -476,10 +696,47 @@ if (!class_exists(__NAMESPACE__ . '\Nano', false)) {
 
             $row = $db->super_query(
                 "SELECT invoice_id FROM " . USERPREFIX . "_billing_invoice
-                  WHERE invoice_payer_requisites = '" . $db->safesql($hash) . "' LIMIT 1"
+                  WHERE invoice_payer_requisites = '" . $db->safesql($hash) . "'
+                    AND invoice_id <> " . intval($exceptId) . " LIMIT 1"
             );
 
             return !empty($row['invoice_id']);
+        }
+
+        /**
+         * Суммы других неоплаченных квитанций Nano.
+         *
+         * @return array<int, int> сумма в миллионных => наименьший номер квитанции с ней
+         */
+        protected function takenAmounts(int $exceptId): array
+        {
+            global $db;
+
+            if (!is_object($db)) {
+                return [];
+            }
+
+            $rows = $db->super_query(
+                "SELECT invoice_id, invoice_payer_requisites FROM " . USERPREFIX . "_billing_invoice
+                  WHERE invoice_date_pay = 0
+                    AND invoice_paysys = 'nano'
+                    AND invoice_payer_requisites LIKE '" . self::PENDING . "%'
+                    AND invoice_id <> " . intval($exceptId) . "
+               ORDER BY invoice_id ASC",
+                true
+            );
+
+            $taken = [];
+
+            foreach (is_array($rows) ? $rows : [] as $row) {
+                $micro = self::pendingMicro((string) $row['invoice_payer_requisites']);
+
+                if ($micro !== null && !isset($taken[$micro])) {
+                    $taken[$micro] = (int) $row['invoice_id'];
+                }
+            }
+
+            return $taken;
         }
 
         /** Запоминает сумму квитанции и способ оплаты, пока квитанция не оплачена. */

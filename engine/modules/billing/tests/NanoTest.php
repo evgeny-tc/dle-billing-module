@@ -20,27 +20,54 @@ final class NanoTest extends TestCase
         }
     }
 
-    /** Nano with the database replaced by arrays and the node by a callback. */
-    private function nano(array $history = [], mixed $receivable = '', array $used = [], array $waiting = []): Nano
-    {
+    /**
+     * Nano with the database replaced by arrays and the node by a callback.
+     *
+     * $history and $receivable are one page each, or a list of pages when $paged is true.
+     * $sent: send-block hash => [local_timestamp, destination]; a hash not listed was sent "now"
+     * to ADDRESS.
+     */
+    private function nano(
+        array $history = [],
+        mixed $receivable = '',
+        array $used = [],
+        array $waiting = [],
+        array $sent = [],
+        bool $paged = false,
+        array $taken = []
+    ): Nano {
         $nano = new class extends Nano {
             public array $used = [];
             public array $waitingRows = [];
             public array $remembered = [];
+            public array $taken = [];
+            public array $requests = [];
 
-            protected function hashUsed(string $hash): bool
+            protected function hashUsed(string $hash, int $exceptId = 0): bool
             {
-                return in_array($hash, $this->used, true);
+                return isset($this->used[$hash]) && $this->used[$hash] !== $exceptId;
             }
 
-            protected function waitingInvoices(int $since): array
+            protected function waitingInvoices(int $since, int $afterId = 0): array
             {
-                return array_values(array_filter($this->waitingRows, fn ($r) => $r['invoice_date_creat'] >= $since));
+                $rows = array_values(array_filter(
+                    $this->waitingRows,
+                    fn ($r) => $r['invoice_date_creat'] >= $since && $r['invoice_id'] > $afterId
+                ));
+                usort($rows, fn ($a, $b) => $a['invoice_id'] <=> $b['invoice_id']);
+
+                return array_slice($rows, 0, 200);
+            }
+
+            protected function takenAmounts(int $exceptId): array
+            {
+                return array_filter($this->taken, fn ($id) => $id !== $exceptId);
             }
 
             protected function rememberAmount(int $id, int $micro): void
             {
                 $this->remembered[$id] = $micro;
+                $this->taken[$micro] ??= $id;
             }
 
             protected static function paymentConfig(): array
@@ -49,12 +76,47 @@ final class NanoTest extends TestCase
             }
         };
 
-        $nano->used = $used;
+        // a used hash belongs to invoice 0 (some other invoice) unless given as hash => invoice id
+        foreach ($used as $key => $value) {
+            is_int($key) ? $nano->used[$value] = -1 : $nano->used[$key] = $value;
+        }
+
         $nano->waitingRows = $waiting;
-        $nano->rpc = static function (array $request) use ($history, $receivable): array {
-            return $request['action'] === 'account_history'
-                ? ['account' => self::ADDRESS, 'history' => $history]
-                : ['blocks' => $receivable];
+        $nano->taken = $taken;
+        $historyPages = $paged ? $history : [$history];
+        $receivablePages = $paged ? $receivable : [$receivable];
+
+        $nano->rpc = static function (array $request) use ($nano, $historyPages, $receivablePages, $sent): array {
+            $nano->requests[] = $request;
+
+            if ($request['action'] === 'account_history') {
+                $page = isset($request['head']) ? (int) hexdec(substr($request['head'], 0, 4)) : 0;
+                $answer = ['account' => self::ADDRESS, 'history' => $historyPages[$page] ?? []];
+
+                if (isset($historyPages[$page + 1])) {
+                    $answer['previous'] = sprintf('%04X', $page + 1) . str_repeat('E', 60);
+                }
+
+                return $answer;
+            }
+
+            if ($request['action'] === 'receivable') {
+                return ['blocks' => $receivablePages[intdiv((int) ($request['offset'] ?? 0), 100)] ?? ''];
+            }
+
+            $blocks = [];
+
+            foreach ($request['hashes'] as $hash) {
+                [$time, $to] = $sent[$hash] ?? [time(), self::ADDRESS];
+                $blocks[$hash] = [
+                    'subtype' => 'send',
+                    'local_timestamp' => (string) $time,
+                    'confirmed' => 'true',
+                    'contents' => ['type' => 'state', 'link_as_account' => $to],
+                ];
+            }
+
+            return ['blocks' => $blocks];
         };
 
         return $nano;
@@ -237,5 +299,147 @@ final class NanoTest extends TestCase
         $this->assertSame([], $again->remembered);
 
         $this->assertStringContainsString('не настроена', $nano->Form(1, ['address' => 'nano_bad'], [], 'XNO', ''));
+    }
+
+    /** Review #1: the 64-character send hash fits the requisites column, new installs and upgrades. */
+    public function testRequisitesColumnHoldsTheSendHash(): void
+    {
+        $install = file_get_contents(ROOT_DIR . '/install.xml');
+        $this->assertStringContainsString('`invoice_payer_requisites` varchar(64) NOT NULL', $install);
+
+        $upgrade = file_get_contents(MODULE_PATH . '/upgrades/1.0.5.php');
+        $this->assertStringContainsString('MODIFY `invoice_payer_requisites` varchar(64) NOT NULL', $upgrade);
+        $this->assertSame(64, strlen(self::SEND_A));
+    }
+
+    /** Review #2: invoices 7 and 1007 at the same price get different amounts, kept once chosen. */
+    public function testAmountIsUniqueAmongWaitingInvoices(): void
+    {
+        $this->assertSame(Nano::microAmount('10', 7), Nano::microAmount('10', 1007));
+
+        $nano = $this->nano();
+        $nano->Form(7, ['address' => self::ADDRESS], ['invoice_pay' => '10', 'invoice_date_creat' => time()], 'XNO', '');
+        $nano->Form(1007, ['address' => self::ADDRESS], ['invoice_pay' => '10', 'invoice_date_creat' => time()], 'XNO', '');
+        $nano->Form(2007, ['address' => self::ADDRESS], ['invoice_pay' => '10', 'invoice_date_creat' => time()], 'XNO', '');
+
+        $this->assertSame([7 => 10000007, 1007 => 10000008, 2007 => 10000009], $nano->remembered);
+
+        // every millionth of the thousandth taken: the next thousandth
+        $full = [];
+
+        for ($tag = 0; $tag < 1000; $tag++) {
+            $full[10000000 + $tag] = $tag + 1;
+        }
+
+        $this->assertSame(10001000, Nano::freeAmount(10000005, $full));
+        $this->assertSame(10000005, Nano::freeAmount(10000005, []));
+    }
+
+    /** Review #3: a receivable transfer sent before the invoice was created does not pay it. */
+    public function testOldReceivableDoesNotPayANewInvoice(): void
+    {
+        $raw = Nano::raw(2000003);
+        $receivable = [self::SEND_B => ['amount' => $raw, 'source' => self::ADDRESS]];
+
+        $old = $this->nano([], $receivable, [], [], [self::SEND_B => [500, self::ADDRESS]]);
+        $this->assertNull($old->findPayment(['address' => self::ADDRESS], $raw, 1000));
+
+        $noTime = $this->nano([], $receivable, [], [], [self::SEND_B => [0, self::ADDRESS]]);
+        $this->assertNull($noTime->findPayment(['address' => self::ADDRESS], $raw, 1000));
+
+        $new = $this->nano([], $receivable, [], [], [self::SEND_B => [1500, self::ADDRESS]]);
+        $this->assertSame(self::SEND_B, $new->findPayment(['address' => self::ADDRESS], $raw, 1000));
+
+        // received after the invoice was created, but sent before it: not this invoice's payment
+        $pocketed = $this->nano([self::receive(self::SEND_A, $raw, 2000)], '', [], [], [self::SEND_A => [900, self::ADDRESS]]);
+        $this->assertNull($pocketed->findPayment(['address' => self::ADDRESS], $raw, 1000));
+    }
+
+    /** Review #4: the payment is found on a later page of the account history. */
+    public function testHistoryIsReadPageByPage(): void
+    {
+        $raw = Nano::raw(4000004);
+        $filler = [];
+
+        for ($i = 0; $i < 100; $i++) {
+            $filler[] = self::receive(sprintf('%064X', $i + 1), Nano::raw(1000001), 5000);
+        }
+
+        $nano = $this->nano([$filler, $filler, [self::receive(self::SEND_A, $raw, 4000)]], [''], [], [], [], true);
+        $this->assertSame(self::SEND_A, $nano->findPayment(['address' => self::ADDRESS], $raw, 1000));
+
+        $heads = array_column(array_filter($nano->requests, fn ($r) => $r['action'] === 'account_history'), 'head');
+        $this->assertCount(2, $heads);
+
+        // blocks older than the invoice end the reading: the next page is not requested
+        $old = $filler;
+        $old[99] = self::receive(sprintf('%064X', 500), Nano::raw(1000001), 500);
+        $stop = $this->nano([$old, [self::receive(self::SEND_A, $raw, 4000)]], [''], [], [], [], true);
+        $this->assertNull($stop->findPayment(['address' => self::ADDRESS], $raw, 1000));
+        $this->assertCount(1, array_filter($stop->requests, fn ($r) => $r['action'] === 'account_history'));
+    }
+
+    /** Review #5: receivable transfers past the first 100 are read too. */
+    public function testReceivableIsReadPageByPage(): void
+    {
+        $raw = Nano::raw(5000005);
+        $page = [];
+
+        for ($i = 0; $i < 100; $i++) {
+            $page[sprintf('%064X', $i + 1)] = ['amount' => Nano::raw(1000001), 'source' => self::ADDRESS];
+        }
+
+        $nano = $this->nano([], [$page, [self::SEND_B => ['amount' => $raw, 'source' => self::ADDRESS]]], [], [], [], true);
+        $this->assertSame(self::SEND_B, $nano->findPayment(['address' => self::ADDRESS], $raw, 1000));
+
+        $offsets = array_column(array_filter($nano->requests, fn ($r) => $r['action'] === 'receivable'), 'offset');
+        $this->assertSame(['0', '100'], $offsets);
+    }
+
+    /** Review #6: cron reaches invoices past the first 200 waiting ones. */
+    public function testCronWalksPastTheFirstPageOfInvoices(): void
+    {
+        $now = time();
+        $raw = Nano::raw(9000230);
+        $waiting = [];
+
+        for ($id = 1; $id <= 250; $id++) {
+            $waiting[] = ['invoice_id' => $id, 'invoice_date_creat' => $now - 60, 'invoice_payer_requisites' => 'nano-expect:' . (9000000 + $id)];
+        }
+
+        $nano = $this->nano([self::receive(self::SEND_A, $raw, $now)], '', [], $waiting);
+
+        $this->assertSame(230, $nano->check_id([]));
+        $this->assertSame(self::SEND_A, $nano->check_payer_requisites([]));
+        $this->assertCount(1, array_filter($nano->requests, fn ($r) => $r['action'] === 'account_history'));
+    }
+
+    /** Review #7: an invoice reopened with the send hash in its requisites is paid again by cron. */
+    public function testReopenedInvoiceWithTheHashIsRetried(): void
+    {
+        $now = time();
+        $row = ['invoice_id' => 55, 'invoice_date_creat' => $now - 60, 'invoice_payer_requisites' => self::SEND_A];
+
+        // the hash is written in this invoice only
+        $nano = $this->nano([], '', [self::SEND_A => 55], [$row]);
+        $this->assertSame(55, $nano->check_id([]));
+        $this->assertSame(self::SEND_A, $nano->check_payer_requisites([]));
+        $this->assertTrue($nano->check_out([], [], ['invoice_id' => 55]));
+
+        // the same hash already paid another invoice
+        $twice = $this->nano([], '', [self::SEND_A => 54], [$row]);
+        $this->assertSame(0, $twice->check_id([]));
+
+        // a send to another account, or sent before the invoice, is not accepted
+        $other = $this->nano([], '', [self::SEND_A => 55], [$row], [self::SEND_A => [$now, 'nano_1111111111111111111111111111111111111111111111111111hifc8npp']]);
+        $this->assertSame(0, $other->check_id([]));
+
+        $early = $this->nano([], '', [self::SEND_A => 55], [$row], [self::SEND_A => [$now - 3600, self::ADDRESS]]);
+        $this->assertSame(0, $early->check_id([]));
+
+        // the payment page does not replace the hash with a new amount
+        $html = $early->Form(55, ['address' => self::ADDRESS], ['invoice_pay' => '1', 'invoice_payer_requisites' => self::SEND_A, 'invoice_date_creat' => $now - 60], 'XNO', '');
+        $this->assertStringContainsString('уже найден', $html);
+        $this->assertSame([], $early->remembered);
     }
 }
