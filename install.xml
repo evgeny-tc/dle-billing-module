@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS `{userprefix}_billing_invoice` (
   `invoice_pay` decimal(10,2) NOT NULL,
   `invoice_date_creat` int(11) NOT NULL,
   `invoice_date_pay` int(11) NOT NULL,
-  `invoice_payer_requisites` varchar(40) NOT NULL,
+  `invoice_payer_requisites` varchar(64) NOT NULL,
   `invoice_payer_info` text NOT NULL,
   `invoice_handler` text NOT NULL,
   PRIMARY KEY (`invoice_id`),

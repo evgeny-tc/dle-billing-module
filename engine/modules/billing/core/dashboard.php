@@ -56,7 +56,7 @@ Class Dashboard
     /**
      * Current version
      */
-    public string $version = '1.0.4';
+    public string $version = '1.0.5';
 
 	/**
 	 * DLE config
